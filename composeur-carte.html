@@ -1,0 +1,166 @@
+<!doctype html>
+<html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Composeur de carte</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/shpjs@4.0.4/dist/shp.min.js"></script>
+<script src="donnees.js"></script>
+<style>
+:root{color-scheme:light}*{box-sizing:border-box}
+body{margin:0;display:grid;grid-template-columns:270px 1fr;height:100vh;font:13px system-ui,sans-serif;color:#14323f;background:#e8eeed}
+aside{overflow:auto;padding:10px;background:#fff}label{display:block;margin-top:6px}
+input,select,textarea{width:100%;font:inherit}input[type=checkbox]{width:auto}
+button{font:inherit;padding:6px 10px;margin:4px 0;cursor:pointer}
+#pdf{width:100%;background:#0f6e78;color:#fff;border:0;font-weight:700;padding:12px}
+main{display:grid;grid-template-rows:45% 55%;min-width:0;min-height:0}
+#prev{overflow:auto;padding:10px;text-align:center}canvas{max-width:100%;max-height:100%;background:#fff;box-shadow:0 2px 12px #0004;touch-action:none;cursor:move}
+@media(max-width:700px){body{display:block;height:auto}main{height:100vh}}
+</style></head><body>
+<aside>
+<button id="pdf">EXPORTER LA CARTE EN PDF</button><div id="msg" role="status"></div>
+<label>Titre<input id="title" value="Obésité en Alabama, Mississippi et Tennessee"></label>
+<label>Sous-titre<input id="sub" value="Analyse à l’échelle des comtés"></label>
+<label>Format<select id="fmt"><option value="297x210">A4 paysage</option><option value="210x297">A4 portrait</option><option value="420x297">A3 paysage</option><option value="297x420">A3 portrait</option><option value="c">Personnalisé</option></select></label>
+<label>Personnalisé (largeur x hauteur, mm)<input id="custom" value="300x300"></label>
+<label>Style<select id="tpl"><option value="uni">Universitaire</option><option value="inst">Institutionnel</option><option value="min">Minimaliste</option><option value="edit">Éditorial</option></select></label>
+<label>Indicateur<select id="field"></select></label>
+<label>Représentation<select id="rep"><option value="chor">Choroplèthe / catégories</option><option value="prop">Symboles proportionnels</option></select></label>
+<label>Classification<select id="method"><option value="q">Quantiles</option><option value="eq">Intervalles égaux</option><option value="j">Jenks</option><option value="m">Seuils manuels</option></select></label>
+<label>Seuils manuels (ex. 30;35;40;45)<input id="manual"></label>
+<label>Palette<select id="pal"><option value="#fee5d9,#fcae91,#fb6a4a,#de2d26,#a50f15">Rouges</option><option value="#eff3ff,#bdd7e7,#6baed6,#3182bd,#08519c">Bleus</option><option value="#edf8e9,#bae4b3,#74c476,#31a354,#006d2c">Verts</option></select></label>
+<label>Opacité<input id="alpha" type="range" min="0.2" max="1" step="0.05" value="0.85"></label>
+<label>Titre de légende<input id="legt" value="Obésité (%)"></label>
+<label>Intitulés des classes (un par ligne)<textarea id="labels" rows="4"></textarea></label>
+<label>Fond<select id="base"><option value="osm">OpenStreetMap</option><option value="carto">CARTO clair</option></select></label>
+<label>Flèche du nord<select id="north"><option>rose</option><option>pointe</option></select></label>
+<label>Échelle<select id="bar"><option value="alt">Barre alternée</option><option value="line">Ligne graduée</option></select></label>
+<label>Taille du texte<input id="size" type="range" min="0.7" max="1.5" step="0.05" value="1"></label>
+<label>Marge (mm)<input id="margin" type="number" value="10" min="4" max="30"></label>
+<label>Sources et notes<textarea id="src" rows="4">Limites : US Census Bureau, 2022
+Indicateurs : à compléter</textarea></label>
+<label>Auteur<input id="author" value="Narcisse DOSSOUMI"></label>
+<label>Ajouter une couche (GeoJSON, ou Shapefile en .zip)<input id="file" type="file" accept=".geojson,.json,.zip"></label><div id="extra"></div>
+<button id="reset">Replacer les éléments</button>
+</aside>
+<main><div id="map"></div><div id="prev"><canvas id="cv" aria-label="Aperçu avant export"></canvas></div></main>
+<script>
+const $=id=>document.getElementById(id), say=t=>$('msg').textContent=t;
+const data=window.DONNEES||{type:'FeatureCollection',features:[]}, extra=[];
+if(!window.DONNEES)say('donnees.js introuvable : placez ce fichier dans le même dossier.');
+const map=L.map('map').setView([33,-87.5],6);
+const URLS={osm:'https://tile.openstreetmap.org/{z}/{x}/{y}.png',carto:'https://a.basemaps.cartocdn.com/light_all/{z}/{x}/{y}.png'};
+const tiles=L.tileLayer(URLS.osm,{attribution:'© contributeurs OpenStreetMap',crossOrigin:true,maxZoom:19}).addTo(map);
+const NAMES={obesity:'Obésité (%)',income:'Revenu médian ($)',pov_rate:'Taux de pauvreté (%)',lisa_cluster:'Clusters LISA',resid:'Résidus de régression'};
+const LISA={'High-High':'#b2182b','Low-Low':'#2166ac','High-Low':'#ef8a62','Low-High':'#67a9cf','Not significant':'#d9d9d9'};
+const props=Object.keys(data.features[0]?.properties||{});
+$('field').innerHTML=Object.keys(NAMES).filter(k=>props.includes(k)).map(k=>`<option value="${k}">${NAMES[k]}</option>`).join('');
+const num=v=>v==null||v===''?NaN:Number(v);
+function jenks(a,k){const n=a.length,lo=[],v=[];for(let i=0;i<=n;i++){lo.push(Array(k+1).fill(1));v.push(Array(k+1).fill(i<2?0:Infinity));}
+ for(let l=2;l<=n;l++){let s=0,q=0,w=0,va=0;for(let m=1;m<=l;m++){const i=l-m+1,x=a[i-1];w++;s+=x;q+=x*x;va=q-s*s/w;if(i>1)for(let j=2;j<=k;j++)if(v[l][j]>=va+v[i-1][j-1]){lo[l][j]=i;v[l][j]=va+v[i-1][j-1];}}lo[l][1]=1;v[l][1]=va;}
+ const b=[a[n-1]];let e=n;for(let j=k;j>1;j--){const i=lo[e][j];b.unshift(a[i-2]);e=i-1;}b.unshift(a[0]);return b;}
+let classes=[];
+function classify(){
+ const f=$('field').value, pal=$('pal').value.split(','), n=data.features.map(x=>num(x.properties[f])).filter(v=>!isNaN(v)).sort((a,b)=>a-b);
+ if(f==='lisa_cluster')classes=Object.entries(LISA).map(([label,color])=>({label,color,test:v=>v===label}));
+ else if(n.length){const m=$('method').value, min=n[0], max=n.at(-1);
+  let b=m==='j'?jenks(n,5):[0,1,2,3,4,5].map(i=>m==='eq'?min+(max-min)*i/5:n[Math.round(i*(n.length-1)/5)]);
+  if(m==='m'){const s=$('manual').value.split(';').map(x=>num(x.trim().replace(',','.'))).filter(x=>x>min&&x<max).sort((a,b)=>a-b);if(s.length)b=[min,...s.slice(0,4),max];}
+  const c=b.length-1;
+  classes=b.slice(0,c).map((v,i)=>({label:`${+v.toFixed(1)} – ${+b[i+1].toFixed(1)}`,color:pal[c===1?2:Math.round(i*4/(c-1))],top:b[i+1],r:1+i,test:x=>{x=num(x);return x>=b[0]&&(i===c-1?x<=max:x<=b[i+1])&&(i===0||x>b[i])}}));
+ } else classes=[];
+ $('labels').value=classes.map(c=>c.label).join('\n');
+}
+const cls=p=>classes.find(c=>c.test(p[$('field').value]));
+const prop=()=>$('rep').value==='prop'&&$('field').value!=='lisa_cluster';
+let thematic, dots=L.layerGroup().addTo(map);
+function drawMap(){
+ thematic?.remove();dots.clearLayers();
+ thematic=L.geoJSON(data,{style:f=>({color:'#fff',weight:1,fillColor:cls(f.properties)?.color||'#999',fillOpacity:prop()?0:+$('alpha').value}),
+  onEachFeature:(f,l)=>{const t=document.createElement('div');t.style.whiteSpace='pre';t.textContent=Object.entries(f.properties).map(([k,v])=>`${k} : ${v??'—'}`).join('\n');l.bindPopup(t);
+   if(prop()){const c=cls(f.properties);if(c)L.circleMarker(l.getBounds().getCenter(),{radius:2+c.r*2,color:'#333',weight:1,fillColor:c.color,fillOpacity:+$('alpha').value,interactive:false}).addTo(dots);}}}).addTo(map);
+ extra.forEach(e=>{e.layer.remove();if(e.on)e.layer.setStyle({color:e.color}).addTo(map);});
+}
+/* Composition */
+const TPL={uni:{font:'Georgia,serif',ink:'#111',accent:'#111',frame:1},inst:{font:'Arial,sans-serif',ink:'#0b2e4f',accent:'#0b4f8a',frame:2,band:true},min:{font:'Helvetica,sans-serif',ink:'#222',accent:'#888',frame:0},edit:{font:'Palatino,serif',ink:'#2b1a2e',accent:'#8e2c5a',frame:0,band:true}};
+let pos={},boxes={};const cache=new Map();
+function tile(u){if(!cache.has(u))cache.set(u,new Promise(ok=>{const i=new Image();i.crossOrigin='anonymous';i.onload=()=>ok(i);i.onerror=()=>{cache.delete(u);ok(null)};i.src=u;}));return cache.get(u);}
+const page=()=>{const v=$('fmt').value==='c'?$('custom').value:$('fmt').value;const [w,h]=v.split('x').map(Number);return w>=100&&h>=100&&w<=600&&h<=600?[w,h]:[297,210];};
+async function render(dpi){
+ const [W,H]=page(), s=dpi/25.4, c=document.createElement('canvas');c.width=W*s;c.height=H*s;
+ const g=c.getContext('2d');g.scale(s,s);g.fillStyle='#fff';g.fillRect(0,0,W,H);
+ const t=TPL[$('tpl').value], M=+$('margin').value||10, z=+$('size').value*(W>350||H>350?1.3:1), land=W>H;
+ const top=M+18*z, side=land?70*z:0, bottom=land?0:72*z;
+ const F={x:M,y:top,w:W-2*M-(side?side+4:0),h:H-top-M-(bottom?bottom+4:0)};
+ const text=(str,x,y,size,o={})=>{g.font=`${o.b?'bold ':''}${size*z}px ${t.font}`;g.fillStyle=o.c||t.ink;g.textAlign=o.a||'left';g.fillText(str,x,y,o.max);};
+ if(t.band){g.fillStyle=t.accent;g.fillRect(M,M,W-2*M,1.5);}
+ text($('title').value,W/2,M+8*z,7.5,{b:1,a:'center',max:W-2*M});
+ text($('sub').value,W/2,M+14*z,4,{a:'center',max:W-2*M});
+ /* carte */
+ const P=ll=>L.CRS.EPSG3857.latLngToPoint(ll,0), bd=map.getBounds(), a=P(bd.getNorthWest()), b=P(bd.getSouthEast());
+ const k=Math.min(F.w/(b.x-a.x),F.h/(b.y-a.y)), mid=a.add(b).divideBy(2);
+ const X=p=>F.x+F.w/2+(p.x-mid.x)*k, Y=p=>F.y+F.h/2+(p.y-mid.y)*k;
+ g.save();g.beginPath();g.rect(F.x,F.y,F.w,F.h);g.clip();
+ let tz=Math.max(0,Math.min(17,Math.round(Math.log2(k*Math.min(dpi,150)/25.4)))),r,n,size;
+ do{size=256/2**tz;n=2**tz;r=[Math.floor((mid.x-F.w/2/k)/size),Math.floor((mid.x+F.w/2/k)/size),Math.max(0,Math.floor((mid.y-F.h/2/k)/size)),Math.min(n-1,Math.floor((mid.y+F.h/2/k)/size))];}while((r[1]-r[0]+1)*(r[3]-r[2]+1)>120&&tz--);
+ const jobs=[];let lost=0;
+ for(let x=r[0];x<=r[1];x++)for(let y=r[2];y<=r[3];y++)jobs.push(tile(URLS[$('base').value].replace('{z}',tz).replace('{x}',((x%n)+n)%n).replace('{y}',y)).then(i=>i?g.drawImage(i,X({x:x*size}),Y({y:y*size}),size*k+.05,size*k+.05):lost++));
+ await Promise.all(jobs);
+ const ring=co=>co.forEach((q,i)=>{const p=P(L.latLng(q[1],q[0]));g[i?'lineTo':'moveTo'](X(p),Y(p));});
+ const geom=(G,fill,stroke,w,al)=>{if(!G)return;g.beginPath();
+  if(G.type==='Point'){const p=P(L.latLng(G.coordinates[1],G.coordinates[0]));g.arc(X(p),Y(p),1.3,0,7);fill=fill||stroke;}
+  else if(G.type==='LineString')ring(G.coordinates);
+  else if(G.type==='MultiPoint')G.coordinates.forEach(q=>geom({type:'Point',coordinates:q},fill,stroke,w,al));
+  else if(G.type==='MultiPolygon')G.coordinates.forEach(pg=>pg.forEach(ring));
+  else if(G.coordinates)G.coordinates.forEach(ring);
+  if(fill){g.globalAlpha=al;g.fillStyle=fill;g.fill('evenodd');g.globalAlpha=1;}g.strokeStyle=stroke;g.lineWidth=w;g.stroke();};
+ data.features.forEach(f=>geom(f.geometry,prop()?null:cls(f.properties)?.color||'#999','#fff',.2,+$('alpha').value));
+ if(prop())data.features.forEach(f=>{const cl=cls(f.properties);if(!cl)return;const p=P(L.geoJSON(f).getBounds().getCenter());g.beginPath();g.arc(X(p),Y(p),.5+cl.r*.6,0,7);g.fillStyle=cl.color;g.globalAlpha=+$('alpha').value;g.fill();g.globalAlpha=1;g.strokeStyle='#333';g.lineWidth=.15;g.stroke();});
+ extra.filter(e=>e.on).forEach(e=>e.geo.features.forEach(f=>geom(f.geometry,null,e.color,.5,1)));
+ g.fillStyle='#ffffffd0';g.fillRect(F.x+F.w-58,F.y+F.h-4,58,4);
+ text($('base').value==='osm'?'© contributeurs OpenStreetMap':'© OpenStreetMap, © CARTO',F.x+F.w-1,F.y+F.h-1,2.3/z,{a:'right'});
+ g.restore();
+ if(t.frame){g.strokeStyle=t.accent;g.lineWidth=.3;g.strokeRect(F.x,F.y,F.w,F.h);g.lineWidth=t.frame*.3;g.strokeRect(M/2,M/2,W-M,H-M);}
+ /* éléments déplaçables */
+ const el=(id,x,y,w,h,fn,bg)=>{const p=pos[id]||[x/W,y/H];const px=Math.min(W-w,Math.max(0,p[0]*W)),py=Math.min(H-h,Math.max(0,p[1]*H));boxes[id]=[px,py,w,h];g.save();g.translate(px,py);if(bg){g.fillStyle='#ffffffe6';g.fillRect(0,0,w,h);}fn(w,h);g.restore();};
+ const sx=land?F.x+F.w+4:M, sy=land?F.y:F.y+F.h+4, lw=land?side:(W-2*M)*.48;
+ const labels=$('labels').value.split('\n');
+ const items=[...classes.map((q,i)=>[q.color,labels[i]??q.label]),...extra.filter(e=>e.on&&e.leg).map(e=>[e.color,e.name,true])];
+ el('legend',sx,sy,lw,(12+items.length*6)*z,()=>{text($('legt').value,2,5*z,4,{b:1,max:lw-4});items.forEach(([col,lab,line],i)=>{const y=(9+i*6)*z;g.fillStyle=col;g.fillRect(2,y+(line?1.6*z:0),7*z,(line?.8:4)*z);text(lab,11*z,y+3.2*z,3.2,{max:lw-12*z});});},true);
+ el('north',land?sx+side/2-8*z:F.x+F.w-18*z,land?sy+(16+items.length*6)*z:F.y+2,16*z,20*z,w=>{const m=w/2;text('N',m,4*z,4.5,{b:1,a:'center'});g.fillStyle=t.ink;g.strokeStyle=t.ink;g.lineWidth=.3;
+  const tri=(pts,fill)=>{g.beginPath();pts.forEach((p,i)=>g[i?'lineTo':'moveTo'](p[0]*z,p[1]*z));g.closePath();fill&&g.fill();g.stroke();};
+  tri([[8,5],[8,16],[3,19]],true);tri([[8,5],[8,16],[13,19]]);
+  if($('north').value==='rose'){tri([[1,13],[8,11],[8,13]],true);tri([[15,13],[8,11],[8,13]]);g.beginPath();g.arc(m,12*z,6*z,0,7);g.stroke();}});
+ const lat=map.getCenter().lat, mmKm=k*256/(40075.0167*Math.cos(lat*Math.PI/180)), goal=45*z/mmKm, p10=10**Math.floor(Math.log10(goal)), km=[5,2,1].map(q=>q*p10).find(q=>q<=goal), len=km*mmKm, unit=km<1?[km*1000,'m']:[km,'km'];
+ el('scale',F.x+3,F.y+F.h-13*z,len+14*z,10*z,()=>{g.strokeStyle=g.fillStyle=t.ink;g.lineWidth=.3;const x=4*z,y=4*z;
+  if($('bar').value==='alt'){for(let i=0;i<4;i++){g.fillStyle=i%2?'#fff':t.ink;g.fillRect(x+i*len/4,y,len/4,1.8*z);}g.strokeRect(x,y,len,1.8*z);}
+  else{g.beginPath();g.moveTo(x,y+2*z);g.lineTo(x+len,y+2*z);[0,.5,1].forEach(f=>{g.moveTo(x+len*f,y);g.lineTo(x+len*f,y+2*z)});g.stroke();}
+  text('0',x,3*z,2.8,{a:'center'});text(`${unit[0]} ${unit[1]}`,x+len,3*z,2.8,{a:'center'});},true);
+ const method=$('field').value==='lisa_cluster'?'catégories':$('method').selectedOptions[0].text.toLowerCase();
+ const info=[...$('src').value.split('\n'),`Auteur : ${$('author').value}`,`Date : ${new Date().toLocaleDateString('fr-FR')}`,'Projection de la carte : Web Mercator (EPSG:3857)','Données sources : EPSG:5070',`Classification : ${method}`,'Échelle valable à la latitude du centre'];
+ el('info',land?sx:M+lw+4,land?H-M-info.length*4*z-2:sy,land?side:(W-2*M)-lw-4,info.length*4*z+2,w=>info.forEach((l,i)=>text(l,1,(i*4+3.5)*z,2.6,{max:w-2})));
+ return {c,W,H,lost};
+}
+let seq=0,timer;
+function preview(){clearTimeout(timer);timer=setTimeout(async()=>{const id=++seq,{c,lost}=await render(96);if(id!==seq)return;const v=$('cv');v.width=c.width;v.height=c.height;v.getContext('2d').drawImage(c,0,0);if(lost)say(`${lost} tuiles non chargées : ouvrez via un serveur local ou choisissez CARTO.`);},120);}
+let drag;const at=e=>{const r=$('cv').getBoundingClientRect(),[W,H]=page();return [(e.clientX-r.left)/r.width*W,(e.clientY-r.top)/r.height*H,W,H];};
+$('cv').onpointerdown=e=>{const [x,y]=at(e);const id=Object.keys(boxes).reverse().find(k=>{const b=boxes[k];return x>=b[0]&&x<=b[0]+b[2]&&y>=b[1]&&y<=b[1]+b[3];});if(id){drag=[id,x-boxes[id][0],y-boxes[id][1]];$('cv').setPointerCapture(e.pointerId);}};
+$('cv').onpointermove=e=>{if(!drag)return;const [x,y,W,H]=at(e);pos[drag[0]]=[(x-drag[1])/W,(y-drag[2])/H];preview();};
+$('cv').onpointerup=()=>drag=null;
+function update(){drawMap();preview();}
+document.querySelector('aside').addEventListener('input',e=>{const id=e.target.id;if(!id||id==='file')return;
+ if(['field','method','manual','pal'].includes(id)){classify();if(id==='field')$('legt').value=NAMES[$('field').value];}
+ if(id==='base')tiles.setUrl(URLS[$('base').value]);if(id==='fmt'||id==='custom')pos={};update();});
+$('reset').onclick=()=>{pos={};preview();};
+function list(){$('extra').textContent='';extra.forEach((e,i)=>{const d=document.createElement('div');d.innerHTML='<b></b><br>Visible <input type="checkbox" data-k="on"> Légende <input type="checkbox" data-k="leg"> <input type="color" data-k="color" style="width:40px"> <button>Supprimer</button>';d.querySelector('b').textContent=e.name;
+ d.querySelectorAll('input').forEach(n=>{const k=n.dataset.k;n[k==='color'?'value':'checked']=e[k];n.onchange=()=>{e[k]=k==='color'?n.value:n.checked;update();};});
+ d.querySelector('button').onclick=()=>{e.layer.remove();extra.splice(i,1);list();update();};$('extra').append(d);});}
+$('file').onchange=async e=>{const f=e.target.files[0];if(!f)return;try{let g=/zip$/i.test(f.name)?await shp(await f.arrayBuffer()):JSON.parse(await f.text());g=[].concat(g)[0];if(!g.features?.length)throw Error('aucun objet');
+ const layer=L.geoJSON(g,{pointToLayer:(x,ll)=>L.circleMarker(ll,{radius:4}),style:{fill:false}});const bb=layer.getBounds();if(Math.abs(bb.getEast())>180||Math.abs(bb.getNorth())>90)throw Error('coordonnées hors WGS84');
+ extra.push({name:f.name,geo:g,layer,color:'#222222',on:true,leg:true});list();update();}catch(err){say(`Import impossible : ${err.message}`);}};
+$('pdf').onclick=async()=>{say('Génération à 300 DPI…');try{const {c,W,H,lost}=await render(300);if(lost)return say(`Export annulé : ${lost} tuiles manquantes. Réessayez ou choisissez CARTO.`);
+ const pdf=new jspdf.jsPDF({unit:'mm',format:[W,H],orientation:W>H?'l':'p'});pdf.addImage(c.toDataURL('image/jpeg',.93),'JPEG',0,0,W,H);pdf.save('carte.pdf');say('PDF téléchargé.');}catch(err){say(`Export impossible : ${err.message}`);}};
+classify();drawMap();
+if(data.features.length)map.fitBounds(thematic.getBounds(),{padding:[5,5]});
+map.on('moveend',preview);preview();
+</script></body></html>
